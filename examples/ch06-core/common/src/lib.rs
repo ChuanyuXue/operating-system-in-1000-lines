@@ -1,7 +1,9 @@
 #![no_std]
 
-mod memory;
-mod string;
+pub struct Buffer(pub [u8; 6]);
 
-pub use memory::{memcpy, memset};
-pub use string::{strcmp, strcpy};
+pub fn prepare(mut buf: Buffer) -> Buffer {
+    buf.0.fill(0xa5);
+    buf.0[..3].copy_from_slice(b"abc");
+    buf
+}

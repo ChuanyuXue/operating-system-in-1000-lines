@@ -4,10 +4,9 @@
 mod console;
 mod uart;
 
-use common::{memcpy, memset, strcmp, strcpy};
+use common::{Buffer, prepare};
 use console::Console;
 use core::arch::{asm, global_asm};
-use core::ffi::CStr;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
@@ -33,33 +32,12 @@ pub extern "C" fn kernel_main() -> ! {
     writeln!(console, "Hello {name}!").unwrap();
     writeln!(console, "1 + 2 = {}, {:08x}", 1 + 2, 0x1234_abcd_u32).unwrap();
 
-    let page_size: usize = 0x1000;
-    let start: usize = 0x1234;
-    let page = start.checked_next_multiple_of(page_size).unwrap();
-    writeln!(console, "usize: {} bits", usize::BITS).unwrap();
-    writeln!(
-        console,
-        "{start:#x} -> {page:#x}, aligned: {}",
-        page.is_multiple_of(page_size)
-    )
-    .unwrap();
+    let buf = Buffer([0; 6]);
+    let mut ready = prepare(buf);
+    writeln!(console, "{:02x?}", ready.0).unwrap();
 
-    let mut buf = [0; 6];
-    memset(&mut buf, 0xa5);
-    memcpy(&mut buf[..3], b"abc");
-    writeln!(console, "memcpy + memset: {buf:02x?}").unwrap();
-
-    strcpy(&mut buf, c"hi").unwrap();
-    writeln!(console, "strcpy: {buf:02x?}").unwrap();
-    let copied = CStr::from_bytes_until_nul(&buf).unwrap();
-    for other in [c"hi", c"hit", c"he"] {
-        writeln!(
-            console,
-            "strcmp({copied:?}, {other:?}) = {}",
-            strcmp(copied, other)
-        )
-        .unwrap();
-    }
+    ready.0.copy_within(0..3, 1);
+    writeln!(console, "{:02x?}", ready.0).unwrap();
 
     loop {
         // 在内核中等待事件。被唤醒后继续等待。
