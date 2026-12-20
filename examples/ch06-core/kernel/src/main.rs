@@ -4,11 +4,11 @@
 mod console;
 mod uart;
 
-use common::{Buffer, prepare};
 use console::Console;
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 use core::panic::PanicInfo;
+use uart::Uart;
 
 global_asm!(
     r#"
@@ -26,18 +26,11 @@ pub extern "C" fn kernel_main() -> ! {
     // boot 已设置好栈，当前只有一个核心，尚未使用 .bss 中的静态变量。
     unsafe { clear_bss() };
 
-    uart::init();
-    let mut console = Console;
+    let uart = Uart::take().unwrap();
+    let mut console = Console::new(uart);
     let name = "World";
     writeln!(console, "Hello {name}!").unwrap();
     writeln!(console, "1 + 2 = {}, {:08x}", 1 + 2, 0x1234_abcd_u32).unwrap();
-
-    let buf = Buffer([0; 6]);
-    let mut ready = prepare(buf);
-    writeln!(console, "{:02x?}", ready.0).unwrap();
-
-    ready.0.copy_within(0..3, 1);
-    writeln!(console, "{:02x?}", ready.0).unwrap();
 
     loop {
         // 在内核中等待事件。被唤醒后继续等待。

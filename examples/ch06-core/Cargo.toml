@@ -1,5 +1,5 @@
 [workspace]
-members = ["kernel", "common"]
+members = ["kernel"]
 resolver = "3"
 
 [profile.release]
