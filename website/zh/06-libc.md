@@ -135,10 +135,12 @@ cd examples/ch06-core
 sh run.sh
 ```
 
+::: details 查看运行结果（客机串口）
 ```text
 Hello World!
 1 + 2 = 3, 1234abcd
 ```
+:::
 
 输出和上一章完全一样。试着在 `Console::new(uart)` 后面分别加上下面两行，每次只加一行：
 
