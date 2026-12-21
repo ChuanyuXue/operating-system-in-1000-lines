@@ -119,23 +119,27 @@ struct TrapFrame {
 
 `#[repr(C)]` 让我们可以按照字段的声明顺序计算偏移量。前 31 个 `u64` 占了 248 字节，所以 `elr` 和 `spsr` 分别从第 248 和 256 字节处开始（从 0 算起）。一共 264 字节。调用 Rust 函数时，栈指针必须保持 16 字节对齐，所以我们再多留 8 字节。
 
+执行下面的 `sub` 后，`sp` 指向异常帧的起始地址。要保存 `x0`，就用 `str` 把它写到 `sp` 指向的位置。再往后数 8 字节是 `x1` 的位置，16 字节是 `x2` 的位置，以此类推。
+
 ```asm [kernel/src/vectors.S]
 sync_el1:
     sub sp, sp, #272          // 为异常帧留出空间，保持栈的 16 字节对齐
-    stp x0, x1, [sp, #0]      // 成对保存 x0 和 x1 的原值
-    stp x2, x3, [sp, #16]     // 从偏移 16 字节处接着保存 x2 和 x3
-    // ……依次保存 x4 到 x29
-    str x30, [sp, #240]       // 单独保存 x30，后面的 bl 会改写它
+    str x0, [sp, #0]          // 保存 x0 的原值
+    str x1, [sp, #8]          // 每个寄存器占 8 字节，x1 紧跟在 x0 后面
+    str x2, [sp, #16]         // 保存 x2，偏移量为 2 × 8 字节
+    // ……依次保存 x3 到 x29
+    str x30, [sp, #240]       // 保存 x30，后面的 bl 会改写它
     mrs x0, ELR_EL1           // 读出异常返回地址
+    str x0, [sp, #248]        // 保存到异常帧的 elr 字段
     mrs x1, SPSR_EL1          // 读出异常发生前的处理器状态
-    stp x0, x1, [sp, #248]    // 分别存入异常帧的 elr 和 spsr 字段
+    str x1, [sp, #256]        // 保存到异常帧的 spsr 字段
     mov x0, sp                // 第一个参数：异常帧的地址
     mrs x1, ESR_EL1           // 第二个参数：记录异常原因的 ESR_EL1 值
     bl handle_sync            // 调用 Rust 函数处理同步异常
 ```
 
 ::: warning 别忘了保存寄存器原来的值
-异常入口是内核里最容易出错的地方之一。试着把上面的 `mrs x0, ELR_EL1` 挪到 `stp x0, x1, [sp, #0]` 前面，想想栈里保存的会是什么。
+异常入口是内核里最容易出错的地方之一。试着把上面的 `mrs x0, ELR_EL1` 挪到 `str x0, [sp, #0]` 前面，想想栈里保存的会是什么。
 
 如果原来的 `x0` 里恰好放着一个局部变量，等异常处理程序返回时，这个变量就会莫名其妙地变成一条指令的地址。仔细检查一下保存和恢复寄存器的顺序，别把宝贵的周六晚上花在调试这种问题上！
 :::
@@ -156,7 +160,7 @@ extern "C" fn handle_sync(frame: &TrapFrame, esr: u64) {
 
 `#[unsafe(no_mangle)]` 保证汇编里可以用 `handle_sync` 这个名字找到函数。我们把 `ESR_EL1` 右移 26 位，取出低 6 位，得到异常类别。这里还特意打印了 `frame.elr`。一会儿你会看到，光靠 `panic!` 打印的行号还找不到出错的指令。
 
-这次调用以 panic 结束。如果处理的是可以恢复的异常，`handle_sync` 返回后，汇编代码就从异常帧里取回 `ELR_EL1` 和 `SPSR_EL1`，用 `ldp` 和 `ldr` 恢复通用寄存器，把 `sp` 加回 272，最后执行 `eret`。
+这次调用以 panic 结束。如果处理的是可以恢复的异常，`handle_sync` 返回后，汇编代码就从异常帧里取回 `ELR_EL1` 和 `SPSR_EL1`，用 `ldr` 逐个恢复通用寄存器，把 `sp` 加回 272，最后执行 `eret`。
 
 ::: details 展开查看完整的 vectors.S
 <<< @/../examples/ch08-exception/kernel/src/vectors.S{asm}
@@ -192,7 +196,7 @@ sh run.sh
 ```text
 Hello World!
 panicked at kernel/src/exception.rs:37:5:
-unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x0000000040401588
+unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x0000000040401608
 ```
 :::
 
@@ -204,14 +208,14 @@ unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x0000000040401588
 
 ```sh
 lldb --batch target/aarch64-unknown-none-softfloat/release/kernel \
-    -o 'image lookup -a 0x40401588' \
-    -o 'disassemble -s 0x40401588 -c 1'
+    -o 'image lookup -a 0x40401608' \
+    -o 'disassemble -s 0x40401608 -c 1'
 ```
 
 ::: details 查看 LLDB 输出（节选）
 ```text
 Summary: kernel`kernel_main + 580 at main.rs:46:14
-kernel[0x40401588] <+580>: udf    #0x0
+kernel[0x40401608] <+580>: udf    #0x0
 ```
 :::
 
@@ -268,7 +272,7 @@ Before SVC
 Received SVC #42
 After SVC
 panicked at kernel/src/exception.rs:37:5:
-unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x000000004040186c
+unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x00000000404018ec
 ```
 :::
 

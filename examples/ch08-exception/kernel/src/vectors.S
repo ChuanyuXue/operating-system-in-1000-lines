@@ -20,47 +20,79 @@ unexpected:
 
 sync_el1:
     sub sp, sp, #272          // 为异常帧留出空间，保持栈的 16 字节对齐
-    stp x0, x1, [sp, #0]      // 成对保存 x0 和 x1 的原值
-    stp x2, x3, [sp, #16]     // 从偏移 16 字节处接着保存 x2 和 x3
-    stp x4, x5, [sp, #32]
-    stp x6, x7, [sp, #48]
-    stp x8, x9, [sp, #64]
-    stp x10, x11, [sp, #80]
-    stp x12, x13, [sp, #96]
-    stp x14, x15, [sp, #112]
-    stp x16, x17, [sp, #128]
-    stp x18, x19, [sp, #144]
-    stp x20, x21, [sp, #160]
-    stp x22, x23, [sp, #176]
-    stp x24, x25, [sp, #192]
-    stp x26, x27, [sp, #208]
-    stp x28, x29, [sp, #224]
-    str x30, [sp, #240]       // 单独保存 x30，后面的 bl 会改写它
+    str x0, [sp, #0]          // 保存 x0 的原值
+    str x1, [sp, #8]          // 每个寄存器占 8 字节，x1 紧跟在 x0 后面
+    str x2, [sp, #16]         // 保存 x2，偏移量为 2 × 8 字节
+    str x3, [sp, #24]
+    str x4, [sp, #32]
+    str x5, [sp, #40]
+    str x6, [sp, #48]
+    str x7, [sp, #56]
+    str x8, [sp, #64]
+    str x9, [sp, #72]
+    str x10, [sp, #80]
+    str x11, [sp, #88]
+    str x12, [sp, #96]
+    str x13, [sp, #104]
+    str x14, [sp, #112]
+    str x15, [sp, #120]
+    str x16, [sp, #128]
+    str x17, [sp, #136]
+    str x18, [sp, #144]
+    str x19, [sp, #152]
+    str x20, [sp, #160]
+    str x21, [sp, #168]
+    str x22, [sp, #176]
+    str x23, [sp, #184]
+    str x24, [sp, #192]
+    str x25, [sp, #200]
+    str x26, [sp, #208]
+    str x27, [sp, #216]
+    str x28, [sp, #224]
+    str x29, [sp, #232]
+    str x30, [sp, #240]       // 保存 x30，后面的 bl 会改写它
     mrs x0, ELR_EL1           // 读出异常返回地址
+    str x0, [sp, #248]        // 保存到异常帧的 elr 字段
     mrs x1, SPSR_EL1          // 读出异常发生前的处理器状态
-    stp x0, x1, [sp, #248]    // 分别存入异常帧的 elr 和 spsr 字段
+    str x1, [sp, #256]        // 保存到异常帧的 spsr 字段
     mov x0, sp                // 第一个参数：异常帧的地址
     mrs x1, ESR_EL1           // 第二个参数：记录异常原因的 ESR_EL1 值
     bl handle_sync            // 调用 Rust 函数处理同步异常
 
-    ldp x0, x1, [sp, #248]
+    ldr x0, [sp, #248]        // 取回异常返回地址
     msr ELR_EL1, x0
+    ldr x1, [sp, #256]        // 取回异常发生前的处理器状态
     msr SPSR_EL1, x1
+    ldr x0, [sp, #0]          // 从原来的位置逐个恢复通用寄存器
+    ldr x1, [sp, #8]
+    ldr x2, [sp, #16]
+    ldr x3, [sp, #24]
+    ldr x4, [sp, #32]
+    ldr x5, [sp, #40]
+    ldr x6, [sp, #48]
+    ldr x7, [sp, #56]
+    ldr x8, [sp, #64]
+    ldr x9, [sp, #72]
+    ldr x10, [sp, #80]
+    ldr x11, [sp, #88]
+    ldr x12, [sp, #96]
+    ldr x13, [sp, #104]
+    ldr x14, [sp, #112]
+    ldr x15, [sp, #120]
+    ldr x16, [sp, #128]
+    ldr x17, [sp, #136]
+    ldr x18, [sp, #144]
+    ldr x19, [sp, #152]
+    ldr x20, [sp, #160]
+    ldr x21, [sp, #168]
+    ldr x22, [sp, #176]
+    ldr x23, [sp, #184]
+    ldr x24, [sp, #192]
+    ldr x25, [sp, #200]
+    ldr x26, [sp, #208]
+    ldr x27, [sp, #216]
+    ldr x28, [sp, #224]
+    ldr x29, [sp, #232]
     ldr x30, [sp, #240]
-    ldp x0, x1, [sp, #0]
-    ldp x2, x3, [sp, #16]
-    ldp x4, x5, [sp, #32]
-    ldp x6, x7, [sp, #48]
-    ldp x8, x9, [sp, #64]
-    ldp x10, x11, [sp, #80]
-    ldp x12, x13, [sp, #96]
-    ldp x14, x15, [sp, #112]
-    ldp x16, x17, [sp, #128]
-    ldp x18, x19, [sp, #144]
-    ldp x20, x21, [sp, #160]
-    ldp x22, x23, [sp, #176]
-    ldp x24, x25, [sp, #192]
-    ldp x26, x27, [sp, #208]
-    ldp x28, x29, [sp, #224]
-    add sp, sp, #272
+    add sp, sp, #272          // 恢复原来的栈指针
     eret
