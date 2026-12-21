@@ -1,22 +1,22 @@
 .section .text.vectors, "ax"
-.macro vector target
-    b \target
-    .space 124
+.macro vector target        // 定义一个生成向量表入口的宏
+    b \target               // 跳转指令占 4 字节，处理程序放在表外
+    .space 124              // 补上 124 字节，每个入口正好占 128 字节
 .endm
 
-.balign 2048
+.balign 2048                // 表头按 2 KiB 对齐
 .global vectors
 vectors:
-    .rept 4
-        vector unexpected
+    .rept 4                 // 将下面到 .endr 之间的内容重复 4 次
+        vector unexpected   // 前 4 个入口暂时都跳到 unexpected
     .endr
-    vector sync_el1
-    .rept 11
+    vector sync_el1         // 第 5 个入口（偏移 0x200）处理同步异常
+    .rept 11                // 最后 11 个入口也暂时跳到 unexpected
         vector unexpected
     .endr
 
 unexpected:
-    b unexpected
+    b unexpected            // 在这里原地循环
 
 sync_el1:
     sub sp, sp, #272

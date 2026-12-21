@@ -58,29 +58,25 @@ AArch64 的异常向量表有 16 个入口，分成四组。每组依次处理�
 
 ```asm [kernel/src/vectors.S]
 .section .text.vectors, "ax"
-.macro vector target
-    b \target
-    .space 124
+.macro vector target        // 定义一个生成向量表入口的宏
+    b \target               // 跳转指令占 4 字节，处理程序放在表外
+    .space 124              // 补上 124 字节，每个入口正好占 128 字节
 .endm
 
-.balign 2048
+.balign 2048                // 表头按 2 KiB 对齐
 .global vectors
 vectors:
-    .rept 4
-        vector unexpected
+    .rept 4                 // 将下面到 .endr 之间的内容重复 4 次
+        vector unexpected   // 前 4 个入口暂时都跳到 unexpected
     .endr
-    vector sync_el1
-    .rept 11
+    vector sync_el1         // 第 5 个入口（偏移 0x200）处理同步异常
+    .rept 11                // 最后 11 个入口也暂时跳到 unexpected
         vector unexpected
     .endr
 
 unexpected:
-    b unexpected
+    b unexpected            // 在这里原地循环
 ```
-
-`.balign 2048` 让表头按 2 KiB 对齐。`vector` 是我们定义的汇编宏，每次展开都会生成一条 4 字节的跳转指令，再用 `.space` 补上 124 字节。这样，即使处理程序写得再长，也不会挤占下一个入口。
-
-例如，`.rept 4` 会把它和 `.endr` 之间的 `vector unexpected` 重复展开四次。前四个入口和最后十一个入口暂时都跳到 `unexpected` 原地循环。只有第五个入口跳到 `sync_el1`。
 
 在 `exception.rs` 里用 `global_asm!` 把汇编代码编进内核，再把 `vectors` 的地址写进 `VBAR_EL1`。`isb` 保证后续指令在新的配置下执行。
 
