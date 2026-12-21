@@ -14,19 +14,11 @@ title: 异常
 
 ## 异常的生命周期
 
-不同的异常可能需要不同的处理程序。发生异常时，CPU 怎么知道该跳到哪里呢？
-
-在 AArch64 中，CPU 通过**异常向量表**（exception vector table）找到异常处理程序的入口。它根据异常的来源和类型选出对应的入口，从那里开始执行。
-
-那么，CPU 怎么知道这张表在哪里呢？还记得[第 2 章](./02-assembly.md#特权指令)提到的 `VBAR_EL1` 吗？内核事先把 EL1 异常向量表的起始地址写进这个寄存器。
-
-表里的每个入口占 128 字节，里面存放的是 CPU 可以直接执行的指令。通常，我们会在入口处放一条跳转指令，跳到相应的异常处理程序。
-
 假设内核执行了一条未定义指令。异常是由当前执行的指令直接引起的，叫作**同步异常**（synchronous exception）。在我们的 QEMU 环境里，处理过程如下：
 
 1. CPU 在 EL1 执行到这条未定义指令，触发同步异常。这个异常由 EL1 处理，CPU 仍然运行在 EL1。
 2. CPU 把返回地址和当前的[处理器状态](./02-assembly.md#pstate)分别保存到 `ELR_EL1` 和 `SPSR_EL1`，并在 `ESR_EL1` 中记录异常原因。
-3. 第 4 章里我们看到的 `EL1h` 表示内核正在使用 `SP_EL1`。对于发生在当前异常级别、使用 `SP_EL1` 时的同步异常，CPU 从 `VBAR_EL1 + 0x200` 处开始执行指令。
+3. CPU 在异常向量表中找到对应的入口，从那里开始执行内核准备好的指令。
 4. 从这里开始就轮到内核了。CPU 没有自动保存 `x0` 到 `x30`。入口处的汇编代码先把需要保留的通用寄存器保存到栈上，再调用 Rust 函数处理异常。
 5. 如果可以继续执行，内核就恢复保存的通用寄存器，执行 `eret` 指令。CPU 从 `SPSR_EL1` 恢复处理器状态，跳到 `ELR_EL1` 指定的地址。
 
@@ -41,13 +33,17 @@ title: 异常
 
 试想一下，如果我们只打印一行错误消息，原样恢复寄存器就执行 `eret`，会发生什么？CPU 又会执行同一条未定义指令，再次触发异常！所以，遇到这种内核错误时，我们就用上一章的 `panic!` 打印出错的位置和原因，然后停下来。
 
-::: tip 延伸阅读
-Arm 的 [Learn the Architecture — Exception model（PDF）](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Exception%20model.pdf?revision=a62f2bf2-b08a-4a4f-8cbe-38c67ddf4434#page=16) 里有一张完整的异常向量表。试着在表里找到 `0x200`，再看看来自 EL0 的 AArch64 程序触发同步异常时，CPU 会选哪个入口。
-:::
+## 异常向量表
 
-## 异常处理程序
+不同的异常可能需要不同的处理程序。发生异常时，CPU 怎么知道该跳到哪里呢？
 
-现在来写我们的第一个异常处理程序！先来看看 `0x200` 是怎么算出来的。AArch64 的异常向量表有 16 个入口，分成四组。每组依次处理同步异常、普通中断（IRQ）、快速中断（FIQ）和系统错误（SError）。下面的地址都是相对于表头的偏移量：
+在 AArch64 中，CPU 通过**异常向量表**（exception vector table）找到异常处理程序的入口。它根据异常的来源和类型选出对应的入口，从那里开始执行。
+
+那么，CPU 怎么知道这张表在哪里呢？还记得[第 2 章](./02-assembly.md#特权指令)提到的 `VBAR_EL1` 吗？内核事先把 EL1 异常向量表的起始地址写进这个寄存器。
+
+表里的每个入口占 128 字节，里面存放的是 CPU 可以直接执行的指令。通常，我们会在入口处放一条跳转指令，跳到相应的异常处理程序。
+
+AArch64 的异常向量表有 16 个入口，分成四组。每组依次处理同步异常、普通中断（IRQ）、快速中断（FIQ）和系统错误（SError）。下面的地址都是相对于表头的偏移量：
 
 | 异常来自哪里 | 同步异常 | IRQ | FIQ | SError |
 | --- | --- | --- | --- | --- |
@@ -56,7 +52,7 @@ Arm 的 [Learn the Architecture — Exception model（PDF）](https://developer.
 | 更低异常级别，执行 AArch64 代码 | `0x400` | `0x480` | `0x500` | `0x580` |
 | 更低异常级别，执行 AArch32 代码 | `0x600` | `0x680` | `0x700` | `0x780` |
 
-我们要用的是第二组的第一个入口。跳过前面四个入口，正好是 `4 × 128 = 512` 字节，也就是 `0x200`。
+回到刚才的例子。第 4 章里我们看到的 `EL1h` 表示内核在 EL1 运行，使用 `SP_EL1`。这次同步异常也由 EL1 处理，所以要看表格的第二行、第一列。跳过前四个入口，正好是 `4 × 128 = 512` 字节。也就是说，CPU 会从 `VBAR_EL1 + 0x200` 处开始执行。
 
 在 `kernel/src/vectors.S` 里，先写好这张表：
 
@@ -85,6 +81,32 @@ unexpected:
 `.balign 2048` 让表头按 2 KiB 对齐。`vector` 是我们定义的汇编宏，每次展开都会生成一条 4 字节的跳转指令，再用 `.space` 补上 124 字节。这样，即使处理程序写得再长，也不会挤占下一个入口。
 
 例如，`.rept 4` 会把它和 `.endr` 之间的 `vector unexpected` 重复展开四次。前四个入口和最后十一个入口暂时都跳到 `unexpected` 原地循环。只有第五个入口跳到 `sync_el1`。
+
+在 `exception.rs` 里用 `global_asm!` 把汇编代码编进内核，再把 `vectors` 的地址写进 `VBAR_EL1`。`isb` 保证后续指令在新的配置下执行。
+
+```rust [kernel/src/exception.rs]
+use core::arch::{asm, global_asm};
+
+global_asm!(include_str!("vectors.S"));
+
+pub fn install() {
+    unsafe extern "C" {
+        static vectors: u8;
+    }
+    // 启动在 EL1，vectors.S 保证表的起始地址按 2 KiB 对齐。
+    unsafe {
+        asm!("msr VBAR_EL1, {base}", "isb", base = in(reg) &raw const vectors);
+    }
+}
+```
+
+::: tip 延伸阅读
+Arm 的 [Learn the Architecture — Exception model（PDF）](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Exception%20model.pdf?revision=a62f2bf2-b08a-4a4f-8cbe-38c67ddf4434#page=16) 里有一张完整的异常向量表。试着在表里找到 `0x200`，再看看来自 EL0 的 AArch64 程序触发同步异常时，CPU 会选哪个入口。
+:::
+
+## 异常处理程序
+
+现在来写我们的第一个异常处理程序！上一节里，第五个入口用一条 `b sync_el1` 跳到了这里。接下来，我们要在 `sync_el1` 里调用 Rust 函数。调用之前，得先把现场保存好。
 
 还记得第 2 章里函数调用时用来传参的 `x0` 和 `x1` 吗？异常可能恰好发生在一个函数准备好参数、还没来得及调用另一个函数的时候。如果我们直接拿这两个寄存器给 Rust 函数传参，原来的参数就丢了。
 
@@ -145,23 +167,7 @@ extern "C" fn handle_sync(frame: &TrapFrame, esr: u64) {
 <<< @/../examples/ch08-exception/kernel/src/vectors.S{asm}
 :::
 
-最后，在 `exception.rs` 里用 `global_asm!` 把汇编代码编进内核，再把 `vectors` 的地址写进 `VBAR_EL1`。`isb` 保证后续指令在新的配置下执行。
-
-```rust [kernel/src/exception.rs]
-use core::arch::{asm, global_asm};
-
-global_asm!(include_str!("vectors.S"));
-
-pub fn install() {
-    unsafe extern "C" {
-        static vectors: u8;
-    }
-    // 启动在 EL1，vectors.S 保证表的起始地址按 2 KiB 对齐。
-    unsafe {
-        asm!("msr VBAR_EL1, {base}", "isb", base = in(reg) &raw const vectors);
-    }
-}
-```
+## 运行试试
 
 在 `main.rs` 开头加上 `mod exception;`。等串口初始化好，就可以在 `kernel_main` 里安装异常向量表，故意执行一条未定义指令 `udf #0` 了：
 
@@ -179,8 +185,6 @@ writeln!(console, "unreachable here!").unwrap();
 ::: info 为什么用 `udf #0`？
 AArch64 特意留出了一组保证会触发未定义指令异常的编码，汇编时可以用 `udf` 写出来。其中 `udf #0` 的机器码恰好是 `0x00000000`。如果 CPU 跳到了一片全是零的可执行内存里，你也会看到同样的异常。
 :::
-
-## 运行试试
 
 从[教程仓库](https://github.com/ChuanyuXue/operating-system-in-1000-lines/tree/main/examples/ch08-exception)根目录运行：
 
