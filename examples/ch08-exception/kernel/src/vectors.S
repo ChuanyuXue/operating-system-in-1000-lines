@@ -1,4 +1,4 @@
-.section .text.vectors, "ax"
+.section .text.vectors, "ax" // a：分配内存，x：可执行
 .macro vector target        // 定义一个生成向量表入口的宏
     b \target               // 跳转指令占 4 字节，处理程序放在表外
     .space 124              // 补上 124 字节，每个入口正好占 128 字节

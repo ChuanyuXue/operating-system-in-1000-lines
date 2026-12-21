@@ -23,6 +23,17 @@ struct TrapFrame {
 #[unsafe(no_mangle)]
 extern "C" fn handle_sync(frame: &TrapFrame, esr: u64) {
     let ec = (esr >> 26) & 0x3f;
+    if ec == 0x15 {
+        use crate::{console::Console, uart::Uart};
+        use core::fmt::Write;
+
+        let imm = esr & 0xffff; // SVC 指令中的 16 位立即数
+        // 单核且中断已屏蔽，调用方在两次串口输出之间触发 SVC。
+        let mut console = Console::new(unsafe { Uart::steal() });
+        let _ = writeln!(console, "Received SVC #{imm}");
+        return; // ELR_EL1 已指向 svc 的下一条指令
+    }
+
     panic!(
         "unexpected exception: EC={ec:#04x}, ESR_EL1={esr:#010x}, ELR_EL1={:#018x}",
         frame.elr

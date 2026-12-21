@@ -34,6 +34,14 @@ pub extern "C" fn kernel_main() -> ! {
     exception::install();
     writeln!(console, "Hello World!").unwrap();
 
+    #[cfg(feature = "svc")]
+    {
+        writeln!(console, "Before SVC").unwrap();
+        // 串口空闲，向量表已安装。处理程序返回后从下一条指令继续。
+        unsafe { asm!("svc #42") };
+        writeln!(console, "After SVC").unwrap();
+    }
+
     // 故意触发同步异常。向量表已安装，串口也已经初始化。
     unsafe { asm!("udf #0") };
     writeln!(console, "unreachable here!").unwrap();

@@ -57,7 +57,7 @@ AArch64 的异常向量表有 16 个入口，分成四组。每组依次处理�
 在 `kernel/src/vectors.S` 里，先写好这张表：
 
 ```asm [kernel/src/vectors.S]
-.section .text.vectors, "ax"
+.section .text.vectors, "ax" // a：分配内存，x：可执行
 .macro vector target        // 定义一个生成向量表入口的宏
     b \target               // 跳转指令占 4 字节，处理程序放在表外
     .space 124              // 补上 124 字节，每个入口正好占 128 字节
@@ -148,6 +148,7 @@ sync_el1:
 #[unsafe(no_mangle)]
 extern "C" fn handle_sync(frame: &TrapFrame, esr: u64) {
     let ec = (esr >> 26) & 0x3f;
+    // 这里先省略下一节实验用到的 SVC 分支。
     panic!(
         "unexpected exception: EC={ec:#04x}, ESR_EL1={esr:#010x}, ELR_EL1={:#018x}",
         frame.elr
@@ -157,7 +158,7 @@ extern "C" fn handle_sync(frame: &TrapFrame, esr: u64) {
 
 `#[unsafe(no_mangle)]` 保证汇编里可以用 `handle_sync` 这个名字找到函数。我们把 `ESR_EL1` 右移 26 位，取出低 6 位，得到异常类别。这里还特意打印了 `frame.elr`。一会儿你会看到，光靠 `panic!` 打印的行号还找不到出错的指令。
 
-这次调用以 panic 结束。如果以后处理的是可以恢复的异常，`handle_sync` 返回后，汇编代码就从异常帧里取回 `ELR_EL1` 和 `SPSR_EL1`，用 `ldp` 和 `ldr` 恢复通用寄存器，把 `sp` 加回 272，最后执行 `eret`。
+这次调用以 panic 结束。如果处理的是可以恢复的异常，`handle_sync` 返回后，汇编代码就从异常帧里取回 `ELR_EL1` 和 `SPSR_EL1`，用 `ldp` 和 `ldr` 恢复通用寄存器，把 `sp` 加回 272，最后执行 `eret`。
 
 ::: details 展开查看完整的 vectors.S
 <<< @/../examples/ch08-exception/kernel/src/vectors.S{asm}
@@ -192,28 +193,87 @@ sh run.sh
 ::: details 查看运行结果（客机串口）
 ```text
 Hello World!
-panicked at kernel/src/exception.rs:26:5:
-unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x0000000040401538
+panicked at kernel/src/exception.rs:37:5:
+unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x0000000040401588
 ```
 :::
 
 `Hello World!` 打印出来了，`unreachable here!` 没有。这里的 `EC=0x00` 表示原因未知（Unknown reason），执行 `udf` 就会得到这个结果。仅凭这个值，还不能断定是哪条指令触发了异常。
 
-打开 `exception.rs` 的第 26 行，你会发现那里写的是 `panic!`。那我们怎么找到真正触发异常的那一行呢？
+打开 `exception.rs` 的第 37 行，你会发现那里写的是 `panic!`。那我们怎么找到真正触发异常的那一行呢？
 
 按下 Ctrl+A，松开后按 X 退出 QEMU。我们在 `Cargo.toml` 的 `[profile.release]` 里加了 `debug = "line-tables-only"`，这样即使是优化过的内核，也能查到指令对应的源码位置。用 LLDB 打开刚才运行的内核，把下面两处地址换成你自己的 `ELR_EL1`：
 
 ```sh
 lldb --batch target/aarch64-unknown-none-softfloat/release/kernel \
-    -o 'image lookup -a 0x40401538' \
-    -o 'disassemble -s 0x40401538 -c 1'
+    -o 'image lookup -a 0x40401588' \
+    -o 'disassemble -s 0x40401588 -c 1'
 ```
 
 ::: details 查看 LLDB 输出（节选）
 ```text
-Summary: kernel`kernel_main + 580 at main.rs:38:14
-kernel[0x40401538] <+580>: udf    #0x0
+Summary: kernel`kernel_main + 580 at main.rs:46:14
+kernel[0x40401588] <+580>: udf    #0x0
 ```
 :::
 
-找到了！`main.rs` 第 38 行正是我们写下 `asm!("udf #0")` 的地方。现在，即使出错的那行代码没有调用 `panic!`，我们也能从串口输出一路查回那条指令了。
+找到了！`main.rs` 第 46 行正是我们写下 `asm!("udf #0")` 的地方。现在，即使出错的那行代码没有调用 `panic!`，我们也能从串口输出一路查回那条指令了。
+
+
+## 从异常中返回
+
+刚才，`handle_sync` 调用了 `panic!`，所以我们还没机会执行 `eret`。这次换一条指令试试。假如在两次打印之间插入一条 `svc #42`，第二行还能打印出来吗？
+
+在 `udf #0` 前面加上这段代码。示例里已经写好了，打开 `svc` 这个 Cargo feature 就会把它编进内核。
+
+```rust [kernel/src/main.rs]
+#[cfg(feature = "svc")]
+{
+    writeln!(console, "Before SVC").unwrap();
+    // 串口空闲，向量表已安装。处理程序返回后从下一条指令继续。
+    unsafe { asm!("svc #42") };
+    writeln!(console, "After SVC").unwrap();
+}
+```
+
+`svc`（Supervisor Call）会主动触发同步异常。我们还是在 EL1 使用 `SP_EL1`，所以 CPU 仍然从 `VBAR_EL1 + 0x200` 进入，和刚才的 `udf` 走的是同一个入口。那怎么区分这两条指令呢？
+
+看看 `ESR_EL1`。执行 AArch64 的 `svc` 时，异常类别是 `0x15`，低 16 位还会告诉我们指令里写的那个数。这里的 `42` 是我们随手选的。把下面这段放在 `handle_sync` 算出 `ec` 之后、调用 `panic!` 之前：
+
+```rust [kernel/src/exception.rs]
+if ec == 0x15 {
+    use crate::{console::Console, uart::Uart};
+    use core::fmt::Write;
+
+    let imm = esr & 0xffff; // SVC 指令中的 16 位立即数
+    // 单核且中断已屏蔽，调用方在两次串口输出之间触发 SVC。
+    let mut console = Console::new(unsafe { Uart::steal() });
+    let _ = writeln!(console, "Received SVC #{imm}");
+    return; // ELR_EL1 已指向 svc 的下一条指令
+}
+```
+
+还记得上一章的 `Uart::steal()` 吗？这次原来的 `console` 还会继续使用。好在执行 `svc` 时，第一次打印已经结束，第二次还没开始。当前只有一个核心在运行，中断也已屏蔽。等原来的代码恢复执行时，处理程序里的临时句柄已经销毁了。
+
+注意这里的 `return` 只会回到 `bl handle_sync` 后面的汇编代码。等它恢复好寄存器，执行 `eret`，CPU 才会回到 `kernel_main`。对于 `udf`，`ELR_EL1` 指向出错的指令本身。对于 `svc`，CPU 保存的已经是**下一条指令的地址**，我们直接用它就行了。
+
+在 `examples/ch08-exception` 目录下运行：
+
+```sh
+sh run.sh --features svc
+```
+
+::: details 查看运行结果（客机串口）
+```text
+Hello World!
+Before SVC
+Received SVC #42
+After SVC
+panicked at kernel/src/exception.rs:37:5:
+unexpected exception: EC=0x00, ESR_EL1=0x02000000, ELR_EL1=0x000000004040186c
+```
+:::
+
+`After SVC` 打印出来了！接下来的 panic 是原来那条 `udf #0` 触发的。试着把 `42` 改成别的数，看看哪一行输出会跟着变。
+
+这次我们从 EL1 进入异常处理程序，又回到了 EL1。等到第 14 章实现系统调用时，我们会让运行在 EL0 的用户程序执行 `svc`，请 EL1 的内核替它做事。
