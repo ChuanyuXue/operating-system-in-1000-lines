@@ -4,44 +4,101 @@ title: 内核恐慌（Kernel Panic）
 
 # Kernel Panic
 
-内核恐慌（kernel panic）发生在内核遇到不可恢复的错误时，类似于 Go 或 Rust 中的 `panic` 概念。你是否在 Windows 上见过蓝屏？让我们在我们的内核中实现相同的概念来处理致命错误。
+你在 Windows 上见过蓝屏吗？当内核遇到无法恢复的错误时，它会停下来，告诉你出了什么问题。这就是内核恐慌（kernel panic）。
 
-以下 `PANIC` 宏是内核恐慌的实现：
+其实，上一章末尾的第二个实验就触发了一次 panic。第二次调用 `Uart::take()` 得到的是 `None`，对它调用 `unwrap()` 就会触发 panic。那为什么串口上一片空白呢？
 
-```c [kernel.h]
-#define PANIC(fmt, ...)                                                        \
-    do {                                                                       \
-        printf("PANIC: %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__);  \
-        while (1) {}                                                           \
-    } while (0)
-```
+还记得启动内核时写的 `#[panic_handler]` 吗？当时我们只在里面写了一个死循环。现在，给它加上几行代码，让它在停下来之前把出错的原因打印出来。
 
-它打印出恐慌发生的位置，然后进入一个无限循环来停止处理。我们在这里将其定义为宏。这样做的原因是为了正确显示源文件名（`__FILE__`）和行号（`__LINE__`）。如果我们将其定义为函数，`__FILE__` 和 `__LINE__` 将显示 `PANIC` 被定义的文件名和行号，而不是它被调用的位置。
-
-这个宏还使用了两个惯用语：
-
-第一个惯用语是 `do-while` 语句。由于它是 `while (0)`，这个循环只执行一次。这是定义由多个语句组成的宏的常见方式。简单地用 `{ ...}` 封装可能会在与 `if` 等语句组合时导致意外的行为（参见[这个清晰的例子](https://www.jpcert.or.jp/sc-rules/c-pre10-c.html)）。另外，注意每行末尾的反斜杠（`\`）。虽然宏是在多行上定义的，但在展开时换行符会被忽略。
-
-第二个惯用语是 `##__VA_ARGS__`。这是一个用于定义接受可变数量参数的宏的有用编译器扩展（参考：[GCC 文档](https://gcc.gnu.org/onlinedocs/gcc/Variadic-Macros.html)）。当可变参数为空时，`##` 会删除前面的 `,`。这使得即使只有一个参数，如 `PANIC("booted!")`，编译也能成功。
-
-## 让我们试试
-
-让我们试试使用 `PANIC`。你可以像使用 `printf` 一样使用它：
-
-```c [kernel.c] {4-5}
-void kernel_main(void) {
-    memset(__bss, 0, (size_t) __bss_end - (size_t) __bss);
-
-    PANIC("booted!");
-    printf("unreachable here!\n");
+```rust [kernel/src/main.rs]
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    // 当前只有一个核心，尚未启用中断，panic 后也不会恢复正常执行。
+    let uart = unsafe { Uart::steal() };
+    let mut console = Console::new(uart);
+    let _ = writeln!(console, "{info}");
+    loop {
+        core::hint::spin_loop();
+    }
 }
 ```
 
-在 QEMU 中试试，确认显示了正确的文件名和行号，并且 `PANIC` 之后的处理没有执行（即，没有显示 `"unreachable here!"`）：
+在这个 `#![no_std]` 内核里，我们用 `#[panic_handler]` 指定发生 panic 时 Rust 要调用的函数。Rust 会把出错的位置和消息一并传给它。由于 `PanicInfo` 实现了 `Display`，用 `{info}` 就能把文件名、行号、列号和消息都打印出来。
 
-```
-$ ./run.sh
-PANIC: kernel.c:46: booted!
+返回类型 `!` 表示这个函数永远不会返回。打印完消息后，内核就一直待在循环里。`spin_loop()` 只是提示 CPU 正在忙等，真正让程序留在这里的是外面的 `loop`。
+
+这里有两个细节值得一提。
+
+第一个是 `Uart::steal()`。上一章我们费了好一番功夫，才保证 `Uart::take()` 只能成功一次。现在串口已经交给了 `kernel_main` 里的 `console`，panic 处理函数又访问不到这个局部变量。要是再写一次 `Uart::take().unwrap()`，会发生什么？
+
+我们会在处理 panic 的时候再次触发 panic！为此，我们在 `uart.rs` 里给 `Uart` 加一个专供 panic 处理函数使用的方法：
+
+```rust [kernel/src/uart.rs]
+impl Uart {
+    fn new() -> Self {
+        Self { dr: UARTDR }
+    }
+
+    /// 为 panic 输出创建临时句柄，跳过单例检查和硬件初始化。
+    ///
+    /// # Safety
+    /// 调用者必须保证使用期间没有其他执行流访问串口。
+    pub unsafe fn steal() -> Self {
+        Self::new()
+    }
+}
 ```
 
-Windows 的蓝屏和 Linux 的内核恐慌都很可怕，但在你自己的内核中，你不觉得这是一个很好的功能吗？这是一个“优雅崩溃”的机制，带有人类可读的提示。
+这里把上一章 `take()` 里构造句柄的那一行提取成了私有函数 `new()`。正常启动时，`take()` 仍然负责检查串口是否已经被取走，并在第一次取走时初始化硬件。`steal()` 只构造一个指向同一组寄存器的句柄，所以这里假定串口已经初始化好了。
+
+原来的句柄还在，凭什么能再拿一个？目前只有一个 CPU 核心在运行，中断也还没启用。一旦进入 panic 处理函数，`kernel_main` 就再也没有机会用原来的句柄写串口了。这些条件编译器无法检查，所以我们把 `steal()` 声明为 `unsafe`，由调用者来保证。
+
+第二个细节是 `let _ = writeln!(...)`。之前我们总是在 `writeln!` 后面加上 `.unwrap()`。但这里已经在处理 panic 了。如果打印失败，`unwrap()` 又会触发一次 panic。所以我们只尝试打印，忽略返回值。
+
+## 让我们试试
+
+你可以像使用 `println!` 一样给 `panic!` 传入一条消息。先打开 `examples/ch07-panic/kernel/src/main.rs`，把第二次获取串口的那行 `let _ = Uart::take().unwrap();` 临时换成下面两行：
+
+```rust [kernel/src/main.rs]
+panic!("booted!");
+writeln!(console, "unreachable here!").unwrap();
+```
+
+从教程仓库根目录运行：
+
+```sh
+cd examples/ch07-panic
+sh run.sh
+```
+
+编译器会警告你第二行永远不会执行（`unreachable statement`）。让我们看看 QEMU 的串口输出：
+
+::: details 查看运行结果（客机串口）
+```text
+Hello World!
+1 + 2 = 3, 1234abcd
+panicked at kernel/src/main.rs:38:5:
+booted!
+```
+:::
+
+对照一下源码，报错的位置正是调用 `panic!` 的地方。虽然编译器在警告里显示了那行 `unreachable here!`，串口却没有打印它。
+
+现在把刚才的两行换回去，再运行一次 `sh run.sh`：
+
+```rust [kernel/src/main.rs]
+let _ = Uart::take().unwrap();
+```
+
+::: details 查看运行结果（客机串口）
+```text
+Hello World!
+1 + 2 = 3, 1234abcd
+panicked at kernel/src/main.rs:38:26:
+called `Option::unwrap()` on a `None` value
+```
+:::
+
+这次，报错的位置指向了 `unwrap()`。上一章里，我们把这行代码放在第一次打印之前，所以连 `Hello World!` 都没看到。
+
+平时看到 Windows 蓝屏或 Linux 的 kernel panic 大概会让人头疼。可写自己的内核时，看到它能在崩溃前告诉我们哪一行出了什么错，还挺让人高兴的！
