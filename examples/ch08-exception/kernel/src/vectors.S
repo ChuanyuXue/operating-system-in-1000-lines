@@ -19,9 +19,9 @@ unexpected:
     b unexpected            // 在这里原地循环
 
 sync_el1:
-    sub sp, sp, #272
-    stp x0, x1, [sp, #0]
-    stp x2, x3, [sp, #16]
+    sub sp, sp, #272          // 为异常帧留出空间，保持栈的 16 字节对齐
+    stp x0, x1, [sp, #0]      // 成对保存 x0 和 x1 的原值
+    stp x2, x3, [sp, #16]     // 从偏移 16 字节处接着保存 x2 和 x3
     stp x4, x5, [sp, #32]
     stp x6, x7, [sp, #48]
     stp x8, x9, [sp, #64]
@@ -35,13 +35,13 @@ sync_el1:
     stp x24, x25, [sp, #192]
     stp x26, x27, [sp, #208]
     stp x28, x29, [sp, #224]
-    str x30, [sp, #240]
-    mrs x0, ELR_EL1
-    mrs x1, SPSR_EL1
-    stp x0, x1, [sp, #248]
-    mov x0, sp
-    mrs x1, ESR_EL1
-    bl handle_sync
+    str x30, [sp, #240]       // 单独保存 x30，后面的 bl 会改写它
+    mrs x0, ELR_EL1           // 读出异常返回地址
+    mrs x1, SPSR_EL1          // 读出异常发生前的处理器状态
+    stp x0, x1, [sp, #248]    // 分别存入异常帧的 elr 和 spsr 字段
+    mov x0, sp                // 第一个参数：异常帧的地址
+    mrs x1, ESR_EL1           // 第二个参数：记录异常原因的 ESR_EL1 值
+    bl handle_sync            // 调用 Rust 函数处理同步异常
 
     ldp x0, x1, [sp, #248]
     msr ELR_EL1, x0

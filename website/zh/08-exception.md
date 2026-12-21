@@ -121,20 +121,18 @@ struct TrapFrame {
 
 ```asm [kernel/src/vectors.S]
 sync_el1:
-    sub sp, sp, #272
-    stp x0, x1, [sp, #0]
-    stp x2, x3, [sp, #16]
+    sub sp, sp, #272          // 为异常帧留出空间，保持栈的 16 字节对齐
+    stp x0, x1, [sp, #0]      // 成对保存 x0 和 x1 的原值
+    stp x2, x3, [sp, #16]     // 从偏移 16 字节处接着保存 x2 和 x3
     // ……依次保存 x4 到 x29
-    str x30, [sp, #240]
-    mrs x0, ELR_EL1
-    mrs x1, SPSR_EL1
-    stp x0, x1, [sp, #248]
-    mov x0, sp
-    mrs x1, ESR_EL1
-    bl handle_sync
+    str x30, [sp, #240]       // 单独保存 x30，后面的 bl 会改写它
+    mrs x0, ELR_EL1           // 读出异常返回地址
+    mrs x1, SPSR_EL1          // 读出异常发生前的处理器状态
+    stp x0, x1, [sp, #248]    // 分别存入异常帧的 elr 和 spsr 字段
+    mov x0, sp                // 第一个参数：异常帧的地址
+    mrs x1, ESR_EL1           // 第二个参数：记录异常原因的 ESR_EL1 值
+    bl handle_sync            // 调用 Rust 函数处理同步异常
 ```
-
-`stp` 一次存两个寄存器，最后单独剩下的 `x30` 用 `str` 保存。注意顺序，`bl` 本身就会改写 `x30`，所以得在调用前保存它。
 
 ::: warning 别忘了保存寄存器原来的值
 异常入口是内核里最容易出错的地方之一。试着把上面的 `mrs x0, ELR_EL1` 挪到 `stp x0, x1, [sp, #0]` 前面，想想栈里保存的会是什么。
